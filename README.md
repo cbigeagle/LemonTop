@@ -18,7 +18,7 @@ restart services, or modify Lemonade.
 - AMD GPU utilization, GTT, fixed VRAM, temperature, power, and clock via sysfs
 - NPU utilization when Lemonade reports it
 - Model-storage usage from Lemonade system information
-- Recent `lemonade-server` journal entries
+- Recent `lemond.service` journal entries
 
 Every optional metric displays `—` when unavailable. Older Lemonade releases
 without `/v1/system-stats` continue to work using local system sources.
@@ -72,7 +72,7 @@ The default server is `http://localhost:13305`.
 ```bash
 lemontop --server http://localhost:13305
 lemontop --refresh 0.5
-lemontop --service lemonade-server
+lemontop --service lemond.service
 lemontop --no-logs
 ```
 
@@ -83,7 +83,7 @@ Equivalent environment variables:
 | `LEMONTOP_SERVER` | `http://localhost:13305` | Lemonade root URL |
 | `LEMONTOP_REFRESH` | `1.0` | Poll interval in seconds |
 | `LEMONTOP_TIMEOUT` | `0.8` | Per-request timeout |
-| `LEMONTOP_SERVICE` | `lemonade-server` | systemd unit for logs |
+| `LEMONTOP_SERVICE` | `lemond.service` | systemd unit for logs |
 
 LemonTop tries both the compatibility prefix `/api/v1` and the current `/v1`
 prefix for `health`, `stats`, `system-stats`, and `system-info`. The prefix that

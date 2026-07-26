@@ -168,7 +168,7 @@ lemontop --server http://192.168.1.50:13305
 | `--server URL` | `http://localhost:13305` | Lemonade root URL |
 | `--refresh SECONDS` | `1.0` | Poll interval, minimum `0.25` |
 | `--timeout SECONDS` | `0.8` | Per-request HTTP timeout |
-| `--service NAME` | `lemonade-server` | systemd unit to read logs from |
+| `--service NAME` | `lemond.service` | systemd unit to read logs from |
 | `--demo` | off | Synthetic metrics, no server contact |
 | `--no-logs` | off | Skip journalctl entirely |
 

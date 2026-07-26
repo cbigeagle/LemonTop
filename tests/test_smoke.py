@@ -3,13 +3,14 @@ from __future__ import annotations
 import asyncio
 import sys
 from pathlib import Path
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
 from lemontop.app import LemonTop
 from lemontop.collector import LiveCollector
-from lemontop.config import Config
+from lemontop.config import Config, parse_args
 from lemontop.formatting import sparkline
 from lemontop.models import Snapshot
 
@@ -20,7 +21,7 @@ async def smoke() -> None:
         refresh=1.0,
         timeout=0.2,
         demo=True,
-        service="lemonade-server",
+        service="lemond.service",
         no_logs=False,
     )
     app = LemonTop(config)
@@ -36,7 +37,7 @@ async def smoke() -> None:
 
 async def event_tail() -> None:
     """journalctl hands back a rolling tail; appending must not lose or repeat lines."""
-    config = Config("http://localhost:13305", 60.0, 0.2, True, "lemonade-server", True)
+    config = Config("http://localhost:13305", 60.0, 0.2, True, "lemond.service", True)
     app = LemonTop(config)
     async with app.run_test(size=(150, 48)) as pilot:
         await pilot.pause(0.1)
@@ -73,9 +74,15 @@ def test_sparkline_pads_without_drawing_samples() -> None:
     assert sparkline([1, 5, 9], 10) == "       ▁▅█"
 
 
+def test_default_journal_service() -> None:
+    with patch.dict("os.environ", {}, clear=True):
+        assert parse_args([]).service == "lemond.service"
+
+
 if __name__ == "__main__":
     test_smoke()
     test_event_tail()
     test_zero_readings_are_not_dropped()
     test_sparkline_pads_without_drawing_samples()
+    test_default_journal_service()
     print("LemonTop demo smoke test passed")
