@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Install LemonTop on Ubuntu and put `lemontop` on your PATH. Safe to re-run.
+# Install LemonTop on Ubuntu and put `lemontop` on your PATH. Safe to run repeatedly.
 #
 #   curl -fsSL https://raw.githubusercontent.com/cbigeagle/LemonTop/main/install.sh | bash
 #
