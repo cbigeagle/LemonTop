@@ -6,6 +6,8 @@ from collections import deque
 from typing import Any
 
 from rich.markup import escape
+from rich.table import Table
+from rich.text import Text
 from textual.app import App, ComposeResult
 from textual.containers import Horizontal, Vertical
 from textual.widgets import DataTable, Footer, RichLog, Static
@@ -52,8 +54,17 @@ class LemonTop(App[None]):
         padding: 0 1;
     }
     .row {
+        min-height: 0;
+    }
+    #primary-row {
+        height: 16;
+    }
+    #secondary-row {
+        height: 14;
+    }
+    #events-row {
         height: 1fr;
-        min-height: 12;
+        min-height: 6;
     }
     .panel {
         border: round #2d5a55;
@@ -79,6 +90,7 @@ class LemonTop(App[None]):
     }
     #events {
         width: 1fr;
+        height: 100%;
         border: round #2d5a55;
         background: #071314;
         margin: 0 1 1 0;
@@ -125,14 +137,14 @@ class LemonTop(App[None]):
             yield Static("[bold #dfff73]🍋 LemonTop[/]  [#708a84]starting…[/]", id="identity")
             yield Static("[#e9b44c]● CONNECTING[/]", id="status")
         with Vertical(id="main"):
-            with Horizontal(classes="row"):
+            with Horizontal(id="primary-row", classes="row"):
                 yield Panel("INFERENCE", id="inference")
                 yield Panel("GPU / APU", id="accelerator")
-            with Horizontal(classes="row"):
+            with Horizontal(id="secondary-row", classes="row"):
                 yield Panel("SYSTEM", id="system")
                 yield Panel("LEMONADE", id="service")
                 yield DataTable(id="requests", zebra_stripes=True)
-            with Horizontal(classes="row"):
+            with Horizontal(id="events-row", classes="row"):
                 yield RichLog(id="events", highlight=True, markup=True, wrap=True)
         yield Footer()
 
@@ -187,43 +199,63 @@ class LemonTop(App[None]):
             if s.context_used is not None and s.context_size
             else None
         )
-        inference = (
+        inference_left = (
             f"[#8eb5ad]{escape(s.model or 'No model reported')}[/]\n"
             f"[#708a84]State[/]              [bold]{escape(s.state)}[/]\n"
             f"[#708a84]Output speed[/]       [bold #dfff73]{number(s.tokens_per_second, ' tok/s')}[/]\n"
             f"[#708a84]Prompt speed[/]       {number(s.prompt_tokens_per_second, ' tok/s')}\n"
             f"[#708a84]Time to first token[/] {duration(s.ttft_seconds)}\n"
-            f"[#708a84]Input / output[/]      {number(s.input_tokens)} / {number(s.output_tokens)} tokens\n\n"
-            f"[#708a84]Context[/] {ratio(s.context_used, s.context_size, ' tok')}  {number(ctx_pct, '%', 0)}\n"
-            f"[#72c7b6]{progress(s.context_used, s.context_size, 28)}[/]\n"
-            f"[#708a84]KV cache[/] {number(s.kv_cache_gib, ' GiB')}\n\n"
-            f"[#708a84]Throughput · last 60 samples[/]\n"
-            f"[#9ee66f]{sparkline(self.tps_history, 42)}[/]"
+            f"[#708a84]Input / output[/]      {number(s.input_tokens)} / {number(s.output_tokens)} tokens"
         )
+        context_bar = (
+            f"[#72c7b6]{progress(s.context_used, s.context_size, 30)}[/]"
+            if s.context_size
+            else "[#526b66]Context limit unavailable[/]"
+        )
+        valid_tps = [value for value in self.tps_history if value is not None]
+        average_tps = sum(valid_tps) / len(valid_tps) if valid_tps else None
+        peak_tps = max(valid_tps) if valid_tps else None
+        inference_right = (
+            f"[#708a84]Context[/] {ratio(s.context_used, s.context_size, ' tok')}  {number(ctx_pct, '%', 0)}\n"
+            f"{context_bar}\n"
+            f"[#708a84]KV cache[/] {number(s.kv_cache_gib, ' GiB')}\n"
+            f"[#708a84]Throughput · last 60 samples[/]\n"
+            f"[#9ee66f]{sparkline(self.tps_history, 30)}[/]\n"
+            f"[#708a84]current[/] {number(s.tokens_per_second)}  "
+            f"[#708a84]avg[/] {number(average_tps)}  "
+            f"[#708a84]peak[/] {number(peak_tps)} tok/s"
+        )
+        inference = Table.grid(expand=True, padding=(0, 3))
+        inference.add_column(ratio=1)
+        inference.add_column(ratio=1)
+        inference.add_row(Text.from_markup(inference_left), Text.from_markup(inference_right))
         self.query_one("#inference", Panel).update(inference)
 
         accelerator = (
-            f"[#708a84]GPU[/]  {percent(s.gpu_percent):>8}  [#72c7b6]{progress(s.gpu_percent, 100, 20)}[/]\n"
+            f"[#708a84]GPU[/]  {percent(s.gpu_percent)}\n"
+            f"[#72c7b6]{progress(s.gpu_percent, 100, 28)}[/]\n"
             f"[#708a84]GTT[/]  {ratio(s.gtt_used_gib, s.gtt_total_gib, ' GiB')}\n"
-            f"     [#72c7b6]{progress(s.gtt_used_gib, s.gtt_total_gib, 20)}[/]\n"
+            f"[#72c7b6]{progress(s.gtt_used_gib, s.gtt_total_gib, 28)}[/]\n"
             f"[#708a84]VRAM[/] {ratio(s.vram_used_gib, s.vram_total_gib, ' GiB')}\n"
-            f"     [#72c7b6]{progress(s.vram_used_gib, s.vram_total_gib, 20)}[/]\n\n"
+            f"[#72c7b6]{progress(s.vram_used_gib, s.vram_total_gib, 28)}[/]\n"
             f"[#708a84]Temperature[/]  {number(s.gpu_temp_c, '°C', 0)}\n"
             f"[#708a84]Power[/]        {number(s.gpu_power_w, ' W')}\n"
             f"[#708a84]GPU clock[/]    {number(s.gpu_clock_mhz, ' MHz', 0)}\n"
-            f"[#708a84]NPU[/]          {percent(s.npu_percent)}\n\n"
+            f"[#708a84]NPU[/]          {percent(s.npu_percent)}\n"
             f"[#708a84]GPU · last 60 samples[/]\n"
-            f"[#e9b44c]{sparkline(self.gpu_history, 30)}[/]"
+            f"[#e9b44c]{sparkline(self.gpu_history, 28)}[/]"
         )
         self.query_one("#accelerator", Panel).update(accelerator)
 
         load = "—" if not s.load_avg else " ".join(f"{v:.2f}" for v in s.load_avg)
         system = (
-            f"[#708a84]CPU[/]     {percent(s.cpu_percent):>8}  [#72c7b6]{progress(s.cpu_percent, 100, 16)}[/]\n"
-            f"[#708a84]RAM[/]     {ratio(s.ram_used_gib, s.ram_total_gib, ' GiB')}\n"
-            f"        [#72c7b6]{progress(s.ram_used_gib, s.ram_total_gib, 16)}[/]\n"
+            f"[#708a84]CPU[/]  {percent(s.cpu_percent)}\n"
+            f"[#72c7b6]{progress(s.cpu_percent, 100, 24)}[/]\n"
+            f"[#708a84]RAM[/]  {ratio(s.ram_used_gib, s.ram_total_gib, ' GiB')}\n"
+            f"[#72c7b6]{progress(s.ram_used_gib, s.ram_total_gib, 24)}[/]\n"
             f"[#708a84]Swap[/]    {ratio(s.swap_used_gib, s.swap_total_gib, ' GiB')}\n"
-            f"[#708a84]Load[/]    {load}\n\n"
+            f"[#72c7b6]{progress(s.swap_used_gib, s.swap_total_gib, 24)}[/]\n"
+            f"[#708a84]Load[/]    {load}\n"
             f"[#708a84]Disk[/]    {number(s.disk_read_mib_s, '↓')} {number(s.disk_write_mib_s, '↑')} MiB/s\n"
             f"[#708a84]Network[/] {number(s.net_rx_mib_s, '↓')} {number(s.net_tx_mib_s, '↑')} MiB/s"
         )

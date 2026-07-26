@@ -102,6 +102,14 @@ The Linux package runs Lemonade as `lemond.service`, not `lemonade-server`.
 The previous default therefore returned `-- No entries --` even while Lemonade
 was active. The Events / Journal panel now follows `lemond.service` by default.
 
+### 13. Compact responsive dashboard layout — `app.py`
+
+Inference now uses its wide panel as two columns instead of leaving the right
+half empty. CPU, RAM, swap, GPU, GTT, and VRAM bars render on consistent
+standalone lines so narrow panels cannot wrap them out of alignment. Metric rows
+have compact fixed heights, while Events / Journal receives the remaining
+vertical space for useful scrollback.
+
 ---
 
 ## Not applied, deliberately
