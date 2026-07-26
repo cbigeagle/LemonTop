@@ -29,6 +29,8 @@ async def smoke() -> None:
         await pilot.pause(1.2)
         assert "HEALTHY" in str(app.query_one("#status").content)
         assert app.query_one("#requests").row_count >= 3
+        assert app.query_one("#primary-row").size.height == 16
+        assert app.query_one("#secondary-row").size.height == 14
         samples = len(app.tps_history)
         app.action_pause()
         app.action_pause()
@@ -54,12 +56,27 @@ async def event_tail() -> None:
         assert len(log.lines) == 6, "identical repeated lines must both survive"
 
 
+async def compact_layout() -> None:
+    """The overview remains usable in a smaller SSH terminal."""
+    config = Config("http://localhost:13305", 1.0, 0.2, True, "lemond.service", True)
+    app = LemonTop(config)
+    async with app.run_test(size=(100, 40)) as pilot:
+        await pilot.pause(0.2)
+        assert app.query_one("#primary-row").size.height == 16
+        assert app.query_one("#secondary-row").size.height == 14
+        assert app.query_one("#events-row").size.height >= 6
+
+
 def test_smoke() -> None:
     asyncio.run(smoke())
 
 
 def test_event_tail() -> None:
     asyncio.run(event_tail())
+
+
+def test_compact_layout() -> None:
+    asyncio.run(compact_layout())
 
 
 def test_zero_readings_are_not_dropped() -> None:
@@ -82,6 +99,7 @@ def test_default_journal_service() -> None:
 if __name__ == "__main__":
     test_smoke()
     test_event_tail()
+    test_compact_layout()
     test_zero_readings_are_not_dropped()
     test_sparkline_pads_without_drawing_samples()
     test_default_journal_service()
