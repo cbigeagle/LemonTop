@@ -39,7 +39,7 @@ def parse_args(argv: list[str] | None = None) -> Config:
     )
     parser.add_argument(
         "--service",
-        default=os.getenv("LEMONTOP_SERVICE", "lemonade-server"),
+        default=os.getenv("LEMONTOP_SERVICE", "lemond.service"),
         help="systemd unit used for logs (default: %(default)s)",
     )
     parser.add_argument("--demo", action="store_true", help="Use simulated metrics")

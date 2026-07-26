@@ -96,6 +96,12 @@ The entry point was `smoke()`, not `test_smoke()`, so `pytest` collected zero
 tests while reporting success. Renamed, plus three regression tests for the bugs
 above.
 
+### 12. Correct Lemonade systemd unit default — `config.py`
+
+The Linux package runs Lemonade as `lemond.service`, not `lemonade-server`.
+The previous default therefore returned `-- No entries --` even while Lemonade
+was active. The Events / Journal panel now follows `lemond.service` by default.
+
 ---
 
 ## Not applied, deliberately
