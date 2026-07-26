@@ -19,6 +19,28 @@ from .formatting import duration, number, percent, progress, ratio, sparkline
 from .models import Snapshot
 
 
+def _contrast_ratio(foreground: str, background: str) -> float:
+    """Return WCAG contrast for opaque #RRGGBB colors, or zero otherwise."""
+
+    def luminance(color: str) -> float:
+        if len(color) != 7 or not color.startswith("#"):
+            raise ValueError(color)
+        channels = [int(color[index : index + 2], 16) / 255 for index in (1, 3, 5)]
+        linear = [
+            value / 12.92 if value <= 0.04045 else ((value + 0.055) / 1.055) ** 2.4
+            for value in channels
+        ]
+        return 0.2126 * linear[0] + 0.7152 * linear[1] + 0.0722 * linear[2]
+
+    try:
+        lighter, darker = sorted(
+            (luminance(foreground), luminance(background)), reverse=True
+        )
+    except (ValueError, TypeError):
+        return 0.0
+    return (lighter + 0.05) / (darker + 0.05)
+
+
 class Panel(Static):
     """Bordered metric panel with a title drawn into the border."""
 
@@ -35,14 +57,14 @@ class LemonTop(App[None]):
 
     CSS = """
     Screen {
-        background: #071012;
-        color: #d7e3df;
+        background: $background;
+        color: $foreground;
     }
     #topbar {
         height: 3;
         padding: 0 1;
-        background: #0c1b1c;
-        border-bottom: solid #264c49;
+        background: $panel;
+        border-bottom: solid $text-primary;
         content-align: left middle;
     }
     #status {
@@ -67,14 +89,14 @@ class LemonTop(App[None]):
         min-height: 6;
     }
     .panel {
-        border: round #2d5a55;
-        background: #0a1718;
+        border: round $text-primary;
+        background: $surface;
         padding: 0 1;
         margin: 0 1 1 0;
         height: 100%;
     }
     DataTable:focus, RichLog:focus {
-        border: round #9ee66f;
+        border: double $text-primary;
     }
     #inference {
         width: 2fr;
@@ -91,24 +113,24 @@ class LemonTop(App[None]):
     #events {
         width: 1fr;
         height: 100%;
-        border: round #2d5a55;
-        background: #071314;
+        border: round $text-primary;
+        background: $surface;
         margin: 0 1 1 0;
         padding: 0 1;
     }
     DataTable {
-        border: round #2d5a55;
-        background: #0a1718;
+        border: round $text-primary;
+        background: $surface;
         margin: 0 1 1 0;
         height: 100%;
     }
     DataTable > .datatable--header {
-        background: #12302d;
-        color: #b8f58f;
+        background: $primary-muted;
+        color: $text-primary;
         text-style: bold;
     }
     Footer {
-        background: #0c1b1c;
+        background: $panel;
     }
     """
 
@@ -132,10 +154,59 @@ class LemonTop(App[None]):
         self.last_snapshot: Snapshot | None = None
         self.last_events: list[str] = []
 
+    def _theme_palette(self) -> dict[str, str]:
+        """Resolve Rich markup colors against the active Textual theme."""
+        if self.theme == "textual-ansi":
+            return {
+                "label": "ansi_default",
+                "model": "ansi_bright_cyan",
+                "brand": "ansi_bright_yellow",
+                "bar": "ansi_cyan",
+                "success": "ansi_bright_green",
+                "warning": "ansi_bright_yellow",
+                "error": "ansi_bright_red",
+            }
+
+        variables = self.get_css_variables()
+        backgrounds = [
+            variables[name]
+            for name in ("background", "surface", "panel")
+            if name in variables
+        ]
+
+        def accessible(name: str, threshold: float = 4.5) -> str:
+            candidates = [
+                variables.get(name, ""),
+                variables.get("text-primary", ""),
+                variables.get("foreground", ""),
+            ]
+            scored = [
+                (
+                    min(_contrast_ratio(candidate, background) for background in backgrounds),
+                    candidate,
+                )
+                for candidate in dict.fromkeys(candidates)
+                if candidate and backgrounds
+            ]
+            for score, candidate in scored:
+                if score >= threshold:
+                    return candidate
+            return max(scored, default=(0.0, "white"))[1]
+
+        return {
+            "label": accessible("foreground"),
+            "model": accessible("text-primary"),
+            "brand": accessible("text-warning"),
+            "bar": accessible("text-primary", 3.0),
+            "success": accessible("text-success"),
+            "warning": accessible("text-warning"),
+            "error": accessible("text-error"),
+        }
+
     def compose(self) -> ComposeResult:
         with Horizontal(id="topbar"):
-            yield Static("[bold #dfff73]🍋 LemonTop[/]  [#708a84]starting…[/]", id="identity")
-            yield Static("[#e9b44c]● CONNECTING[/]", id="status")
+            yield Static("[bold]🍋 LemonTop[/]  starting…", id="identity")
+            yield Static("● CONNECTING", id="status")
         with Vertical(id="main"):
             with Horizontal(id="primary-row", classes="row"):
                 yield Panel("INFERENCE", id="inference")
@@ -155,9 +226,15 @@ class LemonTop(App[None]):
         table.add_columns("TIME", "MODEL", "STATE", "IN", "OUT", "TOK/S", "TTFT")
         log = self.query_one("#events", RichLog)
         log.border_title = "EVENTS / JOURNAL"
-        log.write("[#708a84]Waiting for journal events…[/]")
+        log.write("Waiting for journal events…")
+        self.theme_changed_signal.subscribe(self, self._on_theme_changed)
         self.set_interval(self.config.refresh, self.refresh_snapshot)
         self.call_later(self.refresh_snapshot)
+
+    def _on_theme_changed(self, _theme: Any) -> None:
+        """Rebuild Rich markup immediately, including while polling is paused."""
+        if self.last_snapshot is not None:
+            self._render_snapshot(self.last_snapshot)
 
     async def refresh_snapshot(self) -> None:
         if self.paused or self.refreshing:
@@ -171,27 +248,37 @@ class LemonTop(App[None]):
             self.gpu_history.append(snapshot.gpu_percent)
             self._render_snapshot(snapshot)
         except Exception as exc:
+            colors = self._theme_palette()
             self.query_one("#status", Static).update(
-                f"[bold #ff6b6b]● COLLECTOR ERROR[/] [#708a84]{escape(str(exc))}[/]"
+                f"[bold {colors['error']}]● COLLECTOR ERROR[/] "
+                f"[{colors['label']}]{escape(str(exc))}[/]"
             )
         finally:
             self.refreshing = False
 
     def _render_snapshot(self, s: Snapshot) -> None:
         self.last_snapshot = s
+        colors = self._theme_palette()
+        label = colors["label"]
+        model = colors["model"]
+        brand = colors["brand"]
+        bar = colors["bar"]
+        success = colors["success"]
+        warning = colors["warning"]
+        error_color = colors["error"]
         mode = "DEMO" if self.config.demo else self.config.server_url
         self.query_one("#identity", Static).update(
-            f"[bold #dfff73]🍋 LemonTop[/]  [#8eb5ad]{escape(mode)}[/]  "
-            f"[#708a84]{platform.node() or 'localhost'} · {s.timestamp:%H:%M:%S}[/]"
+            f"[bold {brand}]🍋 LemonTop[/]  [{model}]{escape(mode)}[/]  "
+            f"[{label}]{platform.node() or 'localhost'} · {s.timestamp:%H:%M:%S}[/]"
         )
         if s.online:
-            state = "[bold #9ee66f]● HEALTHY[/]"
+            state = f"[bold {success}]● HEALTHY[/]"
         else:
-            state = "[bold #ff6b6b]● OFFLINE[/]"
+            state = f"[bold {error_color}]● OFFLINE[/]"
         latency = number(s.server_latency_ms, " ms", 0)
-        paused = "  [#e9b44c]PAUSED[/]" if self.paused else ""
+        paused = f"  [{warning}]PAUSED[/]" if self.paused else ""
         self.query_one("#status", Static).update(
-            f"{state}  [#708a84]{escape(s.backend or 'backend —')} · API {latency}[/]{paused}"
+            f"{state}  [{label}]{escape(s.backend or 'backend —')} · API {latency}[/]{paused}"
         )
 
         ctx_pct = (
@@ -200,30 +287,30 @@ class LemonTop(App[None]):
             else None
         )
         inference_left = (
-            f"[#8eb5ad]{escape(s.model or 'No model reported')}[/]\n"
-            f"[#708a84]State[/]              [bold]{escape(s.state)}[/]\n"
-            f"[#708a84]Output speed[/]       [bold #dfff73]{number(s.tokens_per_second, ' tok/s')}[/]\n"
-            f"[#708a84]Prompt speed[/]       {number(s.prompt_tokens_per_second, ' tok/s')}\n"
-            f"[#708a84]Time to first token[/] {duration(s.ttft_seconds)}\n"
-            f"[#708a84]Input / output[/]      {number(s.input_tokens)} / {number(s.output_tokens)} tokens"
+            f"[bold {model}]{escape(s.model or 'No model reported')}[/]\n"
+            f"[{label}]State[/]              [bold]{escape(s.state)}[/]\n"
+            f"[{label}]Output speed[/]       [bold {success}]{number(s.tokens_per_second, ' tok/s')}[/]\n"
+            f"[{label}]Prompt speed[/]       {number(s.prompt_tokens_per_second, ' tok/s')}\n"
+            f"[{label}]Time to first token[/] {duration(s.ttft_seconds)}\n"
+            f"[{label}]Input / output[/]      {number(s.input_tokens)} / {number(s.output_tokens)} tokens"
         )
         context_bar = (
-            f"[#72c7b6]{progress(s.context_used, s.context_size, 30)}[/]"
+            f"[{bar}]{progress(s.context_used, s.context_size, 30)}[/]"
             if s.context_size
-            else "[#526b66]Context limit unavailable[/]"
+            else f"[{label}]Context limit unavailable[/]"
         )
         valid_tps = [value for value in self.tps_history if value is not None]
         average_tps = sum(valid_tps) / len(valid_tps) if valid_tps else None
         peak_tps = max(valid_tps) if valid_tps else None
         inference_right = (
-            f"[#708a84]Context[/] {ratio(s.context_used, s.context_size, ' tok')}  {number(ctx_pct, '%', 0)}\n"
+            f"[{label}]Context[/] {ratio(s.context_used, s.context_size, ' tok')}  {number(ctx_pct, '%', 0)}\n"
             f"{context_bar}\n"
-            f"[#708a84]KV cache[/] {number(s.kv_cache_gib, ' GiB')}\n"
-            f"[#708a84]Throughput · last 60 samples[/]\n"
-            f"[#9ee66f]{sparkline(self.tps_history, 30)}[/]\n"
-            f"[#708a84]current[/] {number(s.tokens_per_second)}  "
-            f"[#708a84]avg[/] {number(average_tps)}  "
-            f"[#708a84]peak[/] {number(peak_tps)} tok/s"
+            f"[{label}]KV cache[/] {number(s.kv_cache_gib, ' GiB')}\n"
+            f"[{label}]Throughput · last 60 samples[/]\n"
+            f"[{success}]{sparkline(self.tps_history, 30)}[/]\n"
+            f"[{label}]current[/] {number(s.tokens_per_second)}  "
+            f"[{label}]avg[/] {number(average_tps)}  "
+            f"[{label}]peak[/] {number(peak_tps)} tok/s"
         )
         inference = Table.grid(expand=True, padding=(0, 3))
         inference.add_column(ratio=1)
@@ -232,44 +319,44 @@ class LemonTop(App[None]):
         self.query_one("#inference", Panel).update(inference)
 
         accelerator = (
-            f"[#708a84]GPU[/]  {percent(s.gpu_percent)}\n"
-            f"[#72c7b6]{progress(s.gpu_percent, 100, 28)}[/]\n"
-            f"[#708a84]GTT[/]  {ratio(s.gtt_used_gib, s.gtt_total_gib, ' GiB')}\n"
-            f"[#72c7b6]{progress(s.gtt_used_gib, s.gtt_total_gib, 28)}[/]\n"
-            f"[#708a84]VRAM[/] {ratio(s.vram_used_gib, s.vram_total_gib, ' GiB')}\n"
-            f"[#72c7b6]{progress(s.vram_used_gib, s.vram_total_gib, 28)}[/]\n"
-            f"[#708a84]Temperature[/]  {number(s.gpu_temp_c, '°C', 0)}\n"
-            f"[#708a84]Power[/]        {number(s.gpu_power_w, ' W')}\n"
-            f"[#708a84]GPU clock[/]    {number(s.gpu_clock_mhz, ' MHz', 0)}\n"
-            f"[#708a84]NPU[/]          {percent(s.npu_percent)}\n"
-            f"[#708a84]GPU · last 60 samples[/]\n"
-            f"[#e9b44c]{sparkline(self.gpu_history, 28)}[/]"
+            f"[{label}]GPU[/]  {percent(s.gpu_percent)}\n"
+            f"[{bar}]{progress(s.gpu_percent, 100, 28)}[/]\n"
+            f"[{label}]GTT[/]  {ratio(s.gtt_used_gib, s.gtt_total_gib, ' GiB')}\n"
+            f"[{bar}]{progress(s.gtt_used_gib, s.gtt_total_gib, 28)}[/]\n"
+            f"[{label}]VRAM[/] {ratio(s.vram_used_gib, s.vram_total_gib, ' GiB')}\n"
+            f"[{bar}]{progress(s.vram_used_gib, s.vram_total_gib, 28)}[/]\n"
+            f"[{label}]Temperature[/]  {number(s.gpu_temp_c, '°C', 0)}\n"
+            f"[{label}]Power[/]        {number(s.gpu_power_w, ' W')}\n"
+            f"[{label}]GPU clock[/]    {number(s.gpu_clock_mhz, ' MHz', 0)}\n"
+            f"[{label}]NPU[/]          {percent(s.npu_percent)}\n"
+            f"[{label}]GPU · last 60 samples[/]\n"
+            f"[{warning}]{sparkline(self.gpu_history, 28)}[/]"
         )
         self.query_one("#accelerator", Panel).update(accelerator)
 
         load = "—" if not s.load_avg else " ".join(f"{v:.2f}" for v in s.load_avg)
         system = (
-            f"[#708a84]CPU[/]  {percent(s.cpu_percent)}\n"
-            f"[#72c7b6]{progress(s.cpu_percent, 100, 24)}[/]\n"
-            f"[#708a84]RAM[/]  {ratio(s.ram_used_gib, s.ram_total_gib, ' GiB')}\n"
-            f"[#72c7b6]{progress(s.ram_used_gib, s.ram_total_gib, 24)}[/]\n"
-            f"[#708a84]Swap[/]    {ratio(s.swap_used_gib, s.swap_total_gib, ' GiB')}\n"
-            f"[#72c7b6]{progress(s.swap_used_gib, s.swap_total_gib, 24)}[/]\n"
-            f"[#708a84]Load[/]    {load}\n"
-            f"[#708a84]Disk[/]    {number(s.disk_read_mib_s, '↓')} {number(s.disk_write_mib_s, '↑')} MiB/s\n"
-            f"[#708a84]Network[/] {number(s.net_rx_mib_s, '↓')} {number(s.net_tx_mib_s, '↑')} MiB/s"
+            f"[{label}]CPU[/]  {percent(s.cpu_percent)}\n"
+            f"[{bar}]{progress(s.cpu_percent, 100, 24)}[/]\n"
+            f"[{label}]RAM[/]  {ratio(s.ram_used_gib, s.ram_total_gib, ' GiB')}\n"
+            f"[{bar}]{progress(s.ram_used_gib, s.ram_total_gib, 24)}[/]\n"
+            f"[{label}]Swap[/]    {ratio(s.swap_used_gib, s.swap_total_gib, ' GiB')}\n"
+            f"[{bar}]{progress(s.swap_used_gib, s.swap_total_gib, 24)}[/]\n"
+            f"[{label}]Load[/]    {load}\n"
+            f"[{label}]Disk[/]    {number(s.disk_read_mib_s, '↓')} {number(s.disk_write_mib_s, '↑')} MiB/s\n"
+            f"[{label}]Network[/] {number(s.net_rx_mib_s, '↓')} {number(s.net_tx_mib_s, '↑')} MiB/s"
         )
         self.query_one("#system", Panel).update(system)
 
         error = escape(s.error) if s.error else "none"
         service = (
-            f"[#708a84]Endpoint[/]  {escape(self.config.server_url)}\n"
-            f"[#708a84]Backend[/]   {escape(s.backend or '—')}\n"
-            f"[#708a84]Active[/]    {number(s.active_requests)}\n"
-            f"[#708a84]Queued[/]    {number(s.queued_requests)}\n"
-            f"[#708a84]API[/]       {number(s.server_latency_ms, ' ms', 0)}\n\n"
-            f"[#708a84]Models[/]    {ratio(s.model_storage_used_gib, s.model_storage_total_gib, ' GiB')}\n"
-            f"[#708a84]Last error[/] {error}"
+            f"[{label}]Endpoint[/]  {escape(self.config.server_url)}\n"
+            f"[{label}]Backend[/]   {escape(s.backend or '—')}\n"
+            f"[{label}]Active[/]    {number(s.active_requests)}\n"
+            f"[{label}]Queued[/]    {number(s.queued_requests)}\n"
+            f"[{label}]API[/]       {number(s.server_latency_ms, ' ms', 0)}\n\n"
+            f"[{label}]Models[/]    {ratio(s.model_storage_used_gib, s.model_storage_total_gib, ' GiB')}\n"
+            f"[{label}]Last error[/] {error}"
         )
         self.query_one("#service", Panel).update(service)
         self._update_requests(s)
@@ -306,13 +393,14 @@ class LemonTop(App[None]):
         )
         self.last_events = list(events)
         log = self.query_one("#events", RichLog)
+        colors = self._theme_palette()
         for line in events[overlap:]:
             safe = escape(line)
             lowered = line.lower()
             if "error" in lowered or "fail" in lowered:
-                log.write(f"[#ff6b6b]{safe}[/]")
+                log.write(f"[{colors['error']}]{safe}[/]")
             elif "warn" in lowered:
-                log.write(f"[#e9b44c]{safe}[/]")
+                log.write(f"[{colors['warning']}]{safe}[/]")
             else:
                 log.write(safe)
 

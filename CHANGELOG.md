@@ -110,6 +110,15 @@ standalone lines so narrow panels cannot wrap them out of alignment. Metric rows
 have compact fixed heights, while Events / Journal receives the remaining
 vertical space for useful scrollback.
 
+### 14. Complete light-theme support — `app.py`
+
+The dashboard previously hardcoded dark backgrounds and Rich text colors, so
+Textual's light themes changed only part of the interface. Screen, panel, table,
+log, header, focus, and footer colors now follow the active theme. Rich markup
+uses a contrast-checked semantic palette and refreshes immediately when the
+theme changes, even while metrics are paused. Automated coverage exercises all
+built-in Textual themes.
+
 ---
 
 ## Not applied, deliberately
