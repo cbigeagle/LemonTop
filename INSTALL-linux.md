@@ -9,6 +9,43 @@ whatever machine LemonTop is running on, not the server.
 
 ---
 
+## Quick install
+
+One command. Installs prerequisites, clones to `~/LemonTop`, builds a venv, and
+puts `lemontop` on your PATH:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/cbigeagle/LemonTop/main/install.sh | bash
+```
+
+Then:
+
+```bash
+source ~/.bashrc && lemontop --demo
+```
+
+If you'd rather read a script before piping it to a shell — a good habit —
+download it first:
+
+```bash
+curl -fsSL -o install.sh https://raw.githubusercontent.com/cbigeagle/LemonTop/main/install.sh && less install.sh && bash install.sh
+```
+
+Re-running `install.sh` updates an existing install in place. It asks for `sudo`
+only if `git` or `python3-venv` are missing, and installs nothing else
+system-wide.
+
+To install somewhere other than `~/LemonTop`:
+
+```bash
+LEMONTOP_DIR=/opt/lemontop curl -fsSL https://raw.githubusercontent.com/cbigeagle/LemonTop/main/install.sh | bash
+```
+
+The rest of this document covers the same steps manually, plus permissions and
+troubleshooting.
+
+---
+
 ## 1. Prerequisites
 
 - Python **3.10 or newer** (`python3 --version`)

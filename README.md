@@ -25,9 +25,17 @@ without `/v1/system-stats` continue to work using local system sources.
 
 ## Install on the Lemonade host
 
-Python 3.10 or newer is required. See [INSTALL-linux.md](INSTALL-linux.md) for
-step-by-step instructions including distro packages, permissions, and
+Python 3.10 or newer is required. On Ubuntu, one command does everything —
+prerequisites, clone, venv, and `lemontop` on your PATH:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/cbigeagle/LemonTop/main/install.sh | bash
+```
+
+See [INSTALL-linux.md](INSTALL-linux.md) for the manual steps, permissions, and
 troubleshooting.
+
+Manual install:
 
 ```bash
 cd /path/to/LemonTop
