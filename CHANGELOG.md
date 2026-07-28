@@ -1,5 +1,16 @@
 # LemonTop — review pass changelog
 
+## Phase-aware inference and context telemetry
+
+- Continued tracking after prompt ingestion transitions into token generation.
+- Added live generation token counts and rolling `tg_3s`/`tg` output speed.
+- Added generic `PROCESSING` and explicit `CONTEXT LIMIT` activity states.
+- Derived live context use from restored/created checkpoints, ingested prompt
+  tokens, generated output, and reported runtime/model context sizes.
+- Preferred current log-derived context over stale zero-valued aggregate stats.
+- Reset throughput history at phase/task boundaries so prompt and output rates
+  are not averaged together.
+
 ## Live ingestion telemetry
 
 - Added a live `INGESTING` phase to the inference panel with processed and
