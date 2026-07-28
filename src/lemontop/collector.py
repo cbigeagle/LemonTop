@@ -155,13 +155,31 @@ class LiveCollector:
             events = self._journal_lines()
             snapshot.events = events
             self._feed_new_journal_lines(events)
-        snapshot.ingestion = self._inference_logs.snapshot()
-        if snapshot.ingestion is not None:
-            snapshot.state = "INGESTING"
-            if snapshot.ingestion.tokens_per_second is not None:
-                snapshot.prompt_tokens_per_second = snapshot.ingestion.tokens_per_second
+        self._apply_log_activity(snapshot)
         snapshot.request_history = list(self._history)
         return snapshot
+
+    def _apply_log_activity(self, snapshot: Snapshot) -> None:
+        """Prefer current log telemetry over stale or zero-valued aggregate stats."""
+        snapshot.activity = self._inference_logs.snapshot()
+        log_context_used, log_context_size = self._inference_logs.context_snapshot()
+        if log_context_used is not None:
+            snapshot.context_used = log_context_used
+        if log_context_size is not None:
+            snapshot.context_size = log_context_size
+        if snapshot.activity is not None:
+            activity = snapshot.activity
+            snapshot.state = activity.state
+            if activity.context_used is not None:
+                snapshot.context_used = activity.context_used
+            if activity.context_size is not None:
+                snapshot.context_size = activity.context_size
+            if activity.state == "INGESTING":
+                snapshot.input_tokens = activity.total_tokens or activity.processed_tokens
+                snapshot.prompt_tokens_per_second = activity.tokens_per_second
+            elif activity.state == "GENERATING":
+                snapshot.output_tokens = activity.output_tokens
+                snapshot.tokens_per_second = activity.tokens_per_second
 
     @property
     def log_stream_uri(self) -> str | None:

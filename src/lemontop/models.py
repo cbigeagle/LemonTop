@@ -16,16 +16,24 @@ class RequestRecord:
 
 
 @dataclass(slots=True)
-class IngestionStats:
-    """Live prompt-processing telemetry recovered from backend logs."""
+class InferenceActivity:
+    """Live phase-aware inference telemetry recovered from backend logs."""
 
+    state: str = "PROCESSING"
     processed_tokens: int | None = None
     total_tokens: int | None = None
+    output_tokens: int | None = None
     progress_percent: float | None = None
     tokens_per_second: float | None = None
     elapsed_seconds: float | None = None
     eta_seconds: float | None = None
     task_id: str | None = None
+    context_used: int | None = None
+    context_size: int | None = None
+
+
+# Compatibility for code importing the original prompt-only model.
+IngestionStats = InferenceActivity
 
 
 @dataclass(slots=True)
@@ -70,5 +78,5 @@ class Snapshot:
     model_storage_total_gib: float | None = None
     events: list[str] = field(default_factory=list)
     request_history: list[RequestRecord] = field(default_factory=list)
-    ingestion: IngestionStats | None = None
+    activity: InferenceActivity | None = None
 

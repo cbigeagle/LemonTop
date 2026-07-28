@@ -5,7 +5,7 @@ import random
 import time
 from datetime import datetime, timedelta
 
-from .models import RequestRecord, Snapshot
+from .models import InferenceActivity, RequestRecord, Snapshot
 
 
 class DemoCollector:
@@ -73,5 +73,14 @@ class DemoCollector:
                 f"{now:%H:%M:%S} INFO model loaded · 38.2 GiB · 14.8 seconds",
             ],
             request_history=history,
+            activity=InferenceActivity(
+                state="GENERATING",
+                output_tokens=self.generated,
+                tokens_per_second=speed,
+                elapsed_seconds=elapsed,
+                task_id="91c4",
+                context_used=8192 + self.generated,
+                context_size=40960,
+            ),
         )
 

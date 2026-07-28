@@ -12,8 +12,11 @@ restart services, or modify Lemonade.
 
 - Lemonade health, API latency, loaded model/backend when reported
 - Last-request output throughput, prompt throughput, TTFT, and token counts
-- Live prompt-ingestion progress, token counts, speed, elapsed time, and ETA
-  while a supported backend is processing input
+- Phase-aware live inference activity: generic processing, prompt ingestion,
+  token generation, and context-limit failures when recognizable log records
+  are available
+- Live prompt progress, token counts, speed, elapsed time, and ETA, followed by
+  generated-token counts and rolling output speed
 - Context and KV-cache indicators when exposed by the active backend
 - Active/queued requests when exposed by the server
 - CPU, load average, RAM, swap, disk I/O, and network I/O
@@ -93,11 +96,12 @@ answers first is reused for later polls, so only one request per endpoint is
 sent once the server is identified.
 
 When Lemonade advertises a log WebSocket in its health response, LemonTop
-subscribes to it and extracts prompt-processing telemetry in real time. On the
-Lemonade host, recent journal lines provide a fallback if the stream is absent
-or reconnecting. The inference panel shows only values present in the backend
-logs; unavailable details remain `—`. `--no-logs` disables both log sources and
-therefore the enhanced ingestion view.
+subscribes to it and extracts phase-aware inference telemetry in real time. It
+tracks generic request processing, llama.cpp prompt processing and generation,
+and context checkpoint/limit records. On the Lemonade host, recent journal lines
+provide a fallback if the stream is absent or reconnecting. The inference panel
+shows only values present in the backend logs; unavailable details remain `—`.
+`--no-logs` disables both log sources and therefore the enhanced activity view.
 
 ### Keyboard controls
 
@@ -157,10 +161,10 @@ under `pytest tests/` if you have it installed.
   an APU plus a discrete GPU, the second device is not shown.
 - Context size, KV-cache size, prompt throughput, queue depth, and loaded-model
   details depend on the Lemonade version/backend and may not be reported.
-- Detailed live ingestion metrics depend on the active backend's log format.
-  LemonTop recognizes current llama.cpp prompt-processing records and
-  Lemonade's normalized progress records; when only request activity is known,
-  it reports the generic `PROCESSING` state instead.
+- Detailed live activity and context metrics depend on the active backend's log
+  format. LemonTop recognizes current llama.cpp prompt-processing, generation,
+  context-checkpoint, and context-size records plus Lemonade's normalized
+  progress records. Other modalities may expose only generic `PROCESSING`.
 - GTT use is read from amdgpu sysfs where supported. Some kernels expose only
   the configured total or provide counters with different semantics.
 - No history is persisted between LemonTop runs.

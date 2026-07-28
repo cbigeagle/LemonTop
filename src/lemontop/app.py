@@ -192,6 +192,7 @@ class LemonTop(App[None]):
         self.last_snapshot: Snapshot | None = None
         self.last_events: list[str] = []
         self.log_stream_task: asyncio.Task[None] | None = None
+        self.tps_activity_key: tuple[str, str | None] | None = None
 
     def _theme_palette(self) -> dict[str, str]:
         """Resolve Rich markup colors against the active Textual theme."""
@@ -338,9 +339,22 @@ class LemonTop(App[None]):
         self.refreshing = True
         try:
             snapshot = await asyncio.to_thread(self.collector.collect)
+            activity_key = (
+                (snapshot.activity.state, snapshot.activity.task_id)
+                if snapshot.activity is not None
+                else (snapshot.state, None)
+            )
+            if activity_key != self.tps_activity_key:
+                self.tps_history.clear()
+                self.tps_activity_key = activity_key
+            activity_speed = (
+                snapshot.activity.tokens_per_second
+                if snapshot.activity is not None
+                else snapshot.tokens_per_second
+            )
             # Sample only on fresh data; a re-render (pause, resize) must not
             # append a duplicate point to the 60-sample graphs.
-            self.tps_history.append(snapshot.tokens_per_second)
+            self.tps_history.append(activity_speed)
             self.gpu_history.append(snapshot.gpu_percent)
             self._render_snapshot(snapshot)
         except Exception as exc:
@@ -382,32 +396,53 @@ class LemonTop(App[None]):
             if s.context_used is not None and s.context_size
             else None
         )
-        if s.ingestion is not None:
-            ingestion = s.ingestion
-            task = f" · task {ingestion.task_id}" if ingestion.task_id else ""
-            prompt_tokens = (
-                f"{number(ingestion.processed_tokens)} / "
-                f"{number(ingestion.total_tokens)} tok"
-                if ingestion.processed_tokens is not None
-                or ingestion.total_tokens is not None
-                else "—"
-            )
-            if ingestion.total_tokens:
-                prompt_bar = progress(
-                    ingestion.processed_tokens, ingestion.total_tokens, 30
+        if s.activity is not None:
+            activity = s.activity
+            task = f" · task {activity.task_id}" if activity.task_id else ""
+            if activity.state == "INGESTING":
+                phase_tokens = (
+                    f"{number(activity.processed_tokens)} / "
+                    f"{number(activity.total_tokens)} tok"
+                    if activity.processed_tokens is not None
+                    or activity.total_tokens is not None
+                    else "—"
+                )
+                if activity.total_tokens:
+                    phase_bar = progress(
+                        activity.processed_tokens, activity.total_tokens, 30
+                    )
+                else:
+                    phase_bar = progress(activity.progress_percent, 100, 30)
+                activity_details = (
+                    f"[{label}]Prompt[/] {phase_tokens} · "
+                    f"{number(activity.progress_percent, '%', 0)}\n"
+                    f"[{bar}]{phase_bar}[/]\n"
+                    f"[{label}]Prompt speed[/] [bold {success}]"
+                    f"{number(activity.tokens_per_second, ' tok/s')}[/]\n"
+                    f"[{label}]Elapsed[/] {_compact_duration(activity.elapsed_seconds)} · "
+                    f"[{label}]ETA[/] {_compact_duration(activity.eta_seconds)}"
+                )
+            elif activity.state == "GENERATING":
+                activity_details = (
+                    f"[{label}]Output[/] {number(activity.output_tokens)} tokens\n"
+                    f"[{label}]Output speed[/] [bold {success}]"
+                    f"{number(activity.tokens_per_second, ' tok/s')}[/]\n"
+                    f"[{label}]Elapsed[/] {_compact_duration(activity.elapsed_seconds)}\n"
+                    f"[{label}]Input / output[/] {number(s.input_tokens)} / "
+                    f"{number(activity.output_tokens)} tokens"
                 )
             else:
-                prompt_bar = progress(ingestion.progress_percent, 100, 30)
+                activity_details = (
+                    f"[{label}]Input / output[/] {number(s.input_tokens)} / "
+                    f"{number(s.output_tokens)} tokens\n"
+                    f"[{label}]Activity speed[/] [bold {success}]"
+                    f"{number(activity.tokens_per_second, ' tok/s')}[/]\n"
+                    f"[{label}]Elapsed[/] {_compact_duration(activity.elapsed_seconds)}"
+                )
             inference_left = (
                 f"[bold {model}]{escape(s.model or 'No model reported')}[/]\n"
                 f"[{label}]State[/]  [bold]{escape(s.state + task)}[/]\n"
-                f"[{label}]Prompt[/] {prompt_tokens} · "
-                f"{number(ingestion.progress_percent, '%', 0)}\n"
-                f"[{bar}]{prompt_bar}[/]\n"
-                f"[{label}]Prompt speed[/] [bold {success}]"
-                f"{number(ingestion.tokens_per_second, ' tok/s')}[/]\n"
-                f"[{label}]Elapsed[/] {_compact_duration(ingestion.elapsed_seconds)} · "
-                f"[{label}]ETA[/] {_compact_duration(ingestion.eta_seconds)}"
+                f"{activity_details}"
             )
         else:
             inference_left = (
@@ -429,13 +464,18 @@ class LemonTop(App[None]):
         valid_tps = [value for value in self.tps_history if value is not None]
         average_tps = sum(valid_tps) / len(valid_tps) if valid_tps else None
         peak_tps = max(valid_tps) if valid_tps else None
+        current_speed = (
+            s.activity.tokens_per_second
+            if s.activity is not None
+            else s.tokens_per_second
+        )
         inference_right = (
             f"[{label}]Context[/] {ratio(s.context_used, s.context_size, ' tok')}  {number(ctx_pct, '%', 0)}\n"
             f"{context_bar}\n"
             f"[{label}]KV cache[/] {number(s.kv_cache_gib, ' GiB')}\n"
-            f"[{label}]Throughput · last 60 samples[/]\n"
+            f"[{label}]Activity throughput · last 60 samples[/]\n"
             f"[{success}]{sparkline(self.tps_history, 30)}[/]\n"
-            f"[{label}]current[/] {number(s.tokens_per_second)}  "
+            f"[{label}]current[/] {number(current_speed)}  "
             f"[{label}]avg[/] {number(average_tps)}  "
             f"[{label}]peak[/] {number(peak_tps)} tok/s"
         )

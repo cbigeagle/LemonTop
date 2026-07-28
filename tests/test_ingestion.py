@@ -19,7 +19,7 @@ from lemontop.app import LemonTop, _log_entries
 from lemontop.collector import LiveCollector
 from lemontop.config import Config
 from lemontop.inference_logs import InferenceLogParser
-from lemontop.models import IngestionStats, Snapshot
+from lemontop.models import InferenceActivity, Snapshot
 
 
 class FakeClock:
@@ -59,7 +59,7 @@ def test_detailed_prompt_line_produces_live_ingestion_stats() -> None:
     assert updated.elapsed_seconds == 6.2
 
 
-def test_generation_signal_clears_matching_ingestion() -> None:
+def test_generation_signal_transitions_matching_ingestion() -> None:
     parser = InferenceLogParser()
     parser.feed(
         "slot update_slots: id 3 | task 19106 | prompt processing progress, "
@@ -70,7 +70,11 @@ def test_generation_signal_clears_matching_ingestion() -> None:
     parser.feed(
         "slot print_timing: id 3 | task 19106 | n_decoded = 30024, tg = 18.58 t/s"
     )
-    assert parser.snapshot() is None
+    activity = parser.snapshot()
+    assert activity is not None
+    assert activity.state == "GENERATING"
+    assert activity.output_tokens == 30024
+    assert activity.tokens_per_second == 18.58
 
 
 def test_normalized_progress_is_useful_without_backend_details() -> None:
@@ -107,6 +111,103 @@ def test_parser_expires_abandoned_ingestion() -> None:
     parser.feed("task 7 | prompt processing progress, n_tokens = 10, progress = 0.1")
     clock.advance(10.1)
     assert parser.snapshot() is None
+
+
+def test_generation_uses_rolling_speed_and_tracks_context() -> None:
+    parser = InferenceLogParser()
+    parser.feed("llama_context: n_ctx = 262144")
+    parser.feed(
+        "slot operator(): id 1 | task 6775 | restored context checkpoint "
+        "(n_tokens = 8518, n_past = 8518)"
+    )
+    parser.feed(
+        "slot print_timing: id 1 | task 6775 | prompt processing, "
+        "n_tokens = 4430, progress = 1.00, "
+        "t = 15.32 s / 289.11 tokens per second"
+    )
+    parser.feed(
+        "slot print_timing: id 1 | task 6775 | n_decoded = 502, "
+        "tg = 26.06 t/s, tg_3s = 25.27 t/s"
+    )
+
+    activity = parser.snapshot()
+    assert activity is not None
+    assert activity.state == "GENERATING"
+    assert activity.tokens_per_second == 25.27
+    assert activity.output_tokens == 502
+    assert activity.context_used == 8518 + 4430 + 502
+    assert activity.context_size == 262144
+
+
+def test_context_checkpoint_remains_available_after_request_finishes() -> None:
+    parser = InferenceLogParser()
+    parser.feed("slot new prompt, n_ctx_slot = 262144")
+    parser.feed(
+        "slot create_check: id 1 | task 6775 | created context checkpoint "
+        "(pos_min = 12947, pos_max = 12947, n_tokens = 12948)"
+    )
+    parser.feed(
+        "slot release: id 1 | task 6775 | stop processing: "
+        "n_tokens = 14000, truncated = 0"
+    )
+
+    assert parser.snapshot() is None
+    assert parser.context_snapshot() == (14000, 262144)
+
+
+def test_model_training_context_is_not_misreported_as_runtime_limit() -> None:
+    parser = InferenceLogParser()
+    parser.feed("print_info: n_ctx_train = 262144")
+
+    assert parser.context_snapshot() == (None, None)
+
+
+def test_decode_record_reports_exact_runtime_context() -> None:
+    parser = InferenceLogParser()
+    parser.feed(
+        "slot decode token, id=6639, n_ctx = 65536, "
+        "n_tokens = 16427, truncated = 0"
+    )
+
+    assert parser.context_snapshot() == (16427, 65536)
+
+
+def test_collector_prefers_current_log_context_over_zero_aggregate_stats() -> None:
+    config = Config("http://localhost:13305", 1.0, 0.8, False, "lemond.service", False)
+    collector = LiveCollector(config)
+    collector._inference_logs.feed("llama_context: n_ctx = 262144")
+    collector._inference_logs.feed(
+        "slot create_check: id 1 | task 6775 | created context checkpoint "
+        "(pos_min = 12947, pos_max = 12947, n_tokens = 12948)"
+    )
+    snapshot = Snapshot(context_used=0, context_size=None)
+
+    collector._apply_log_activity(snapshot)
+
+    assert snapshot.context_used == 12948
+    assert snapshot.context_size == 262144
+
+
+def test_generic_streaming_request_reports_processing_until_completion() -> None:
+    parser = InferenceLogParser()
+    parser.feed("[Server] POST /api/v1/chat/completions - Streaming")
+
+    activity = parser.snapshot()
+    assert activity is not None
+    assert activity.state == "PROCESSING"
+
+    parser.feed("[Server] Streaming completed - 200 OK")
+    assert parser.snapshot() is None
+
+
+def test_context_limit_failure_is_visible_as_an_activity_state() -> None:
+    parser = InferenceLogParser()
+    parser.feed("task 42 | request exceeds maximum context limit")
+
+    activity = parser.snapshot()
+    assert activity is not None
+    assert activity.state == "CONTEXT LIMIT"
+    assert activity.task_id == "42"
 
 
 def test_log_stream_messages_are_normalized_and_invalid_entries_ignored() -> None:
@@ -210,7 +311,8 @@ async def ingestion_panel() -> None:
             model="Qwen3.6-35B-A3B-MTP-GGUF",
             backend="llamacpp:vulkan",
             state="INGESTING",
-            ingestion=IngestionStats(
+            activity=InferenceActivity(
+                state="INGESTING",
                 processed_tokens=8192,
                 total_tokens=32768,
                 progress_percent=25.0,
