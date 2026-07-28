@@ -1,3 +1,4 @@
 textual>=0.89,<7
 psutil>=5.9,<8
+websockets>=12,<17
 

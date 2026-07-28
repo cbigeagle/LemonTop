@@ -10,11 +10,14 @@ import time
 import urllib.error
 import urllib.request
 from pathlib import Path
+from threading import Lock
 from typing import Any
+from urllib.parse import urlsplit
 
 import psutil
 
 from .config import Config
+from .inference_logs import InferenceLogParser
 from .models import RequestRecord, Snapshot
 
 GIB = 1024**3
@@ -105,6 +108,10 @@ class LiveCollector:
         self._net = psutil.net_io_counters()
         self._history: list[RequestRecord] = []
         self._last_request_key: tuple[Any, ...] | None = None
+        self._inference_logs = InferenceLogParser()
+        self._previous_journal_lines: list[str] = []
+        self._stream_uri: str | None = None
+        self._stream_uri_lock = Lock()
         psutil.cpu_percent(interval=None)
 
     def collect(self) -> Snapshot:
@@ -118,6 +125,7 @@ class LiveCollector:
             health, latency = self.client.get("health")
             snapshot.online = True
             snapshot.server_latency_ms = latency
+            self._update_log_stream_uri(health)
         except Exception as exc:
             snapshot.error = f"{type(exc).__name__}: {exc}"
 
@@ -144,9 +152,52 @@ class LiveCollector:
         self._apply_system_info(snapshot, system_info)
         self._collect_amd_sysfs(snapshot)
         if not self.config.no_logs:
-            snapshot.events = self._journal_lines()
+            events = self._journal_lines()
+            snapshot.events = events
+            self._feed_new_journal_lines(events)
+        snapshot.ingestion = self._inference_logs.snapshot()
+        if snapshot.ingestion is not None:
+            snapshot.state = "INGESTING"
+            if snapshot.ingestion.tokens_per_second is not None:
+                snapshot.prompt_tokens_per_second = snapshot.ingestion.tokens_per_second
         snapshot.request_history = list(self._history)
         return snapshot
+
+    @property
+    def log_stream_uri(self) -> str | None:
+        with self._stream_uri_lock:
+            return self._stream_uri
+
+    def feed_log_line(self, line: str) -> None:
+        """Accept one line from Lemonade's persistent WebSocket log stream."""
+        self._inference_logs.feed(line)
+
+    def _update_log_stream_uri(self, health: dict[str, Any]) -> None:
+        port = _int(_dig(health, "websocket_port", "websocket.port"))
+        if port is None or port <= 0:
+            return
+        parsed = urlsplit(self.config.server_url)
+        hostname = parsed.hostname
+        if hostname is None:
+            return
+        if ":" in hostname and not hostname.startswith("["):
+            hostname = f"[{hostname}]"
+        scheme = "wss" if parsed.scheme == "https" else "ws"
+        uri = f"{scheme}://{hostname}:{port}/logs/stream"
+        with self._stream_uri_lock:
+            self._stream_uri = uri
+
+    def _feed_new_journal_lines(self, lines: list[str]) -> None:
+        """Feed only the unseen suffix of journalctl's rolling tail."""
+        previous = self._previous_journal_lines
+        overlap = next(
+            length
+            for length in range(min(len(previous), len(lines)), -1, -1)
+            if previous[len(previous) - length :] == lines[:length]
+        )
+        for line in lines[overlap:]:
+            self._inference_logs.feed(line)
+        self._previous_journal_lines = list(lines)
 
     def _collect_system(self, snapshot: Snapshot) -> None:
         now = time.monotonic()
@@ -212,7 +263,7 @@ class LiveCollector:
         snapshot.active_requests = active
         snapshot.queued_requests = queued
         if active and active > 0:
-            snapshot.state = "GENERATING"
+            snapshot.state = "PROCESSING"
 
     def _apply_stats(self, snapshot: Snapshot, data: dict[str, Any]) -> None:
         snapshot.tokens_per_second = _float(
