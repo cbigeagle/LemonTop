@@ -1,5 +1,15 @@
 # LemonTop — review pass changelog
 
+## Live ingestion telemetry
+
+- Added a live `INGESTING` phase to the inference panel with processed and
+  estimated total prompt tokens, progress, prompt speed, elapsed time, and ETA.
+- Added Lemonade log WebSocket discovery/subscription with sequence deduplication
+  and automatic reconnects.
+- Added journal-tail parsing as a Linux fallback and stale-state expiration when
+  completion records are unavailable.
+- Added parser, collector, protocol, and headless UI regression coverage.
+
 Third-party review of the original implementation and of `second_opinion.md`.
 All items below are applied. `pytest tests/` → 4 passed.
 

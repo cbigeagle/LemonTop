@@ -13,6 +13,7 @@ authors = [{ name = "LemonTop contributors" }]
 dependencies = [
   "psutil>=5.9,<8",
   "textual>=0.89,<7",
+  "websockets>=12,<17",
 ]
 
 [project.scripts]

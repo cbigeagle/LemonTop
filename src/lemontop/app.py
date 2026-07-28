@@ -1,10 +1,12 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import platform
 from collections import deque
 from typing import Any
 
+import websockets
 from rich.markup import escape
 from rich.table import Table
 from rich.text import Text
@@ -17,6 +19,42 @@ from .config import Config, parse_args
 from .demo import DemoCollector
 from .formatting import duration, number, percent, progress, ratio, sparkline
 from .models import Snapshot
+
+
+def _compact_duration(seconds: float | None) -> str:
+    if seconds is None:
+        return "—"
+    if seconds < 60:
+        return duration(seconds)
+    minutes, whole_seconds = divmod(round(seconds), 60)
+    if minutes < 60:
+        return f"{minutes}m {whole_seconds:02d}s"
+    hours, minutes = divmod(minutes, 60)
+    return f"{hours}h {minutes:02d}m"
+
+
+def _log_entries(payload: Any) -> list[tuple[int | None, str]]:
+    """Normalize Lemonade log snapshot and live-entry messages."""
+    if not isinstance(payload, dict):
+        return []
+    message_type = payload.get("type")
+    if message_type == "logs.snapshot":
+        raw_entries = payload.get("entries", [])
+    elif message_type == "logs.entry":
+        raw_entries = [payload.get("entry")]
+    else:
+        return []
+
+    entries: list[tuple[int | None, str]] = []
+    for raw_entry in raw_entries if isinstance(raw_entries, list) else []:
+        if not isinstance(raw_entry, dict):
+            continue
+        line = raw_entry.get("line")
+        if not isinstance(line, str):
+            continue
+        sequence = raw_entry.get("seq")
+        entries.append((sequence if isinstance(sequence, int) else None, line))
+    return entries
 
 
 def _contrast_ratio(foreground: str, background: str) -> float:
@@ -153,6 +191,7 @@ class LemonTop(App[None]):
         self.gpu_history: deque[float | None] = deque(maxlen=60)
         self.last_snapshot: Snapshot | None = None
         self.last_events: list[str] = []
+        self.log_stream_task: asyncio.Task[None] | None = None
 
     def _theme_palette(self) -> dict[str, str]:
         """Resolve Rich markup colors against the active Textual theme."""
@@ -230,6 +269,63 @@ class LemonTop(App[None]):
         self.theme_changed_signal.subscribe(self, self._on_theme_changed)
         self.set_interval(self.config.refresh, self.refresh_snapshot)
         self.call_later(self.refresh_snapshot)
+        if isinstance(self.collector, LiveCollector) and not self.config.no_logs:
+            self.log_stream_task = asyncio.create_task(self._stream_lemonade_logs())
+
+    def on_unmount(self) -> None:
+        if self.log_stream_task is not None:
+            self.log_stream_task.cancel()
+
+    async def _stream_lemonade_logs(self) -> None:
+        """Subscribe to Lemonade logs and forward backend lines to the parser."""
+        collector = self.collector
+        if not isinstance(collector, LiveCollector):
+            return
+
+        last_sequence: int | None = None
+        active_uri: str | None = None
+        reconnect_delay = min(2.0, max(0.5, self.config.refresh))
+        while True:
+            uri = collector.log_stream_uri
+            if uri is None:
+                await asyncio.sleep(reconnect_delay)
+                continue
+            if uri != active_uri:
+                active_uri = uri
+                last_sequence = None
+
+            try:
+                async with websockets.connect(
+                    uri,
+                    open_timeout=max(2.0, self.config.timeout),
+                    close_timeout=max(2.0, self.config.timeout),
+                    ping_interval=20,
+                    ping_timeout=20,
+                    max_size=2**20,
+                ) as socket:
+                    subscription = {"type": "logs.subscribe", "after_seq": last_sequence}
+                    await socket.send(json.dumps(subscription))
+                    async for raw_message in socket:
+                        try:
+                            payload = json.loads(raw_message)
+                        except (json.JSONDecodeError, TypeError):
+                            continue
+                        for sequence, line in _log_entries(payload):
+                            if (
+                                sequence is not None
+                                and last_sequence is not None
+                                and sequence <= last_sequence
+                            ):
+                                continue
+                            collector.feed_log_line(line)
+                            if sequence is not None:
+                                last_sequence = sequence
+                await asyncio.sleep(reconnect_delay)
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                # Journal parsing remains active while the optional stream reconnects.
+                await asyncio.sleep(reconnect_delay)
 
     def _on_theme_changed(self, _theme: Any) -> None:
         """Rebuild Rich markup immediately, including while polling is paused."""
@@ -286,14 +382,45 @@ class LemonTop(App[None]):
             if s.context_used is not None and s.context_size
             else None
         )
-        inference_left = (
-            f"[bold {model}]{escape(s.model or 'No model reported')}[/]\n"
-            f"[{label}]State[/]              [bold]{escape(s.state)}[/]\n"
-            f"[{label}]Output speed[/]       [bold {success}]{number(s.tokens_per_second, ' tok/s')}[/]\n"
-            f"[{label}]Prompt speed[/]       {number(s.prompt_tokens_per_second, ' tok/s')}\n"
-            f"[{label}]Time to first token[/] {duration(s.ttft_seconds)}\n"
-            f"[{label}]Input / output[/]      {number(s.input_tokens)} / {number(s.output_tokens)} tokens"
-        )
+        if s.ingestion is not None:
+            ingestion = s.ingestion
+            task = f" · task {ingestion.task_id}" if ingestion.task_id else ""
+            prompt_tokens = (
+                f"{number(ingestion.processed_tokens)} / "
+                f"{number(ingestion.total_tokens)} tok"
+                if ingestion.processed_tokens is not None
+                or ingestion.total_tokens is not None
+                else "—"
+            )
+            if ingestion.total_tokens:
+                prompt_bar = progress(
+                    ingestion.processed_tokens, ingestion.total_tokens, 30
+                )
+            else:
+                prompt_bar = progress(ingestion.progress_percent, 100, 30)
+            inference_left = (
+                f"[bold {model}]{escape(s.model or 'No model reported')}[/]\n"
+                f"[{label}]State[/]  [bold]{escape(s.state + task)}[/]\n"
+                f"[{label}]Prompt[/] {prompt_tokens} · "
+                f"{number(ingestion.progress_percent, '%', 0)}\n"
+                f"[{bar}]{prompt_bar}[/]\n"
+                f"[{label}]Prompt speed[/] [bold {success}]"
+                f"{number(ingestion.tokens_per_second, ' tok/s')}[/]\n"
+                f"[{label}]Elapsed[/] {_compact_duration(ingestion.elapsed_seconds)} · "
+                f"[{label}]ETA[/] {_compact_duration(ingestion.eta_seconds)}"
+            )
+        else:
+            inference_left = (
+                f"[bold {model}]{escape(s.model or 'No model reported')}[/]\n"
+                f"[{label}]State[/]              [bold]{escape(s.state)}[/]\n"
+                f"[{label}]Output speed[/]       [bold {success}]"
+                f"{number(s.tokens_per_second, ' tok/s')}[/]\n"
+                f"[{label}]Prompt speed[/]       "
+                f"{number(s.prompt_tokens_per_second, ' tok/s')}\n"
+                f"[{label}]Time to first token[/] {duration(s.ttft_seconds)}\n"
+                f"[{label}]Input / output[/]      {number(s.input_tokens)} / "
+                f"{number(s.output_tokens)} tokens"
+            )
         context_bar = (
             f"[{bar}]{progress(s.context_used, s.context_size, 30)}[/]"
             if s.context_size
